@@ -1,56 +1,54 @@
-# Ollama for Intel Arc GPUs (IPEX-LLM)
+# Ollama for Intel Arc GPUs (Vulkan)
 
-Docker image that runs [Ollama](https://ollama.com) on Intel Arc GPUs using [Intel IPEX-LLM](https://github.com/ipex-llm/ipex-llm). Drop-in replacement for the standard Nvidia-based Ollama container — same API on port 11434.
+Docker image that runs the **official** [Ollama](https://ollama.com) build on Intel Arc GPUs using Ollama's built-in **Vulkan** backend. Drop-in replacement for the standard Ollama container — same API on port 11434 — able to run current models (e.g. `qwen3-vl`) on Intel Arc hardware.
 
-**Supported GPUs:** Intel Xe Graphics, Intel Arc Pro B70, Arc B580, A770, A750, A380, and other supported Arc-series GPUs.
+**Why Vulkan (not IPEX-LLM):** Intel's IPEX-LLM Ollama portable build is archived and frozen at an old Ollama version, so it cannot load recent models like `qwen3-vl`. Official Ollama now accelerates Intel Arc GPUs through Vulkan, which tracks the latest Ollama releases and model support.
+
+**Supported GPUs:** Intel Arc A-series (A380, A750, A770) and B-series (B580 and newer) with a working kernel driver (`i915` or `xe`) on the host and `/dev/dri` passed into the container.
+
+## How GPU access works
+
+- The **host** provides the GPU via its kernel driver and the `/dev/dri` device nodes.
+- The **container** provides the Intel Vulkan user-space driver (Mesa ANV) plus the official Ollama binary with its bundled Vulkan backend.
+- Passing `--device=/dev/dri` connects the two. No `--privileged` required.
 
 ## Install on Unraid
 
-### Via Community Applications (Recommended)
+### Via Community Applications
 
-1. Open the **Apps** tab in Unraid
-2. Search for **ollama-intel-gpu**
-3. Click **Install**
-4. Configure the settings:
-   - **Model Storage** — where models are saved on disk (default: `/mnt/user/appdata/ollama-intel-gpu`)
-   - **Ollama API Port** — default `11434`
-   - **GPU Device Selector** — leave as `level_zero:0` unless you have multiple Intel GPUs
-5. Click **Apply**
-
-The container will start with `/dev/dri` passed through automatically for GPU access.
+1. Open the **Apps** tab in Unraid.
+2. Search for **ollama-intel-gpu** and click **Install**.
+3. Configure:
+   - **Model Storage** — where models are saved (default: `/mnt/user/appdata/ollama-intel-gpu`).
+   - **Ollama API Port** — default `11434`.
+   - **OLLAMA_VULKAN** — leave `1` to use the Arc GPU.
+   - **GGML_VK_VISIBLE_DEVICES** — leave blank unless you have multiple GPUs and need to pin one (e.g. `0`).
+4. Click **Apply**. `/dev/dri` is passed through automatically.
 
 ### Verify It's Working
 
-Go to the Unraid **Docker** tab, click the container icon, and select **Logs**. You should see:
+Open the container **Logs** from the Unraid **Docker** tab. On success you'll see a Vulkan device discovered, e.g.:
 
 ```text
-oneAPI device name: Intel(R) Graphics [0xe212]
-discovered 1 Level-Zero memory modules
-inference compute  id=0 library=oneapi name="Intel(R) Graphics [0xe212]" total="15.9 GiB"
+msg="discovering available GPUs..."
+msg="inference compute" id=0 library=vulkan name="Intel(R) Arc(tm) A380 Graphics" ...
 ```
 
-### Pull a Model
-
-Open the Unraid **Docker** tab, click the container icon, select **Console**, then run:
-
-```bash
-ollama run llama3.1:8b "Hello!"
-```
+If you only see `library=cpu`, the GPU was not detected — see [Troubleshooting](#troubleshooting).
 
 ### Use with Open WebUI
 
-If you're running [Open WebUI](https://github.com/open-webui/open-webui) on Unraid, point it at this container:
+If you're running [Open WebUI](https://github.com/open-webui/open-webui), point it at this container:
 
-- Set **OLLAMA_BASE_URL** in Open WebUI to `http://<UNRAID_IP>:11434`
-- The `OLLAMA_ORIGINS` variable is set to `*` by default in the template to allow cross-origin requests
+- Set **OLLAMA_BASE_URL** in Open WebUI to `http://<UNRAID_IP>:11434`.
+- Set `OLLAMA_ORIGINS=*` on this container to allow cross-origin requests.
 
-## Install on Linux
+## Install on Linux (Docker)
 
 ### Requirements
 
-- Intel Xe Graphics or Intel Arc GPU (including Arc Pro B70)
-- `/dev/dri` device nodes available on the host
-- Host kernel must support the GPU; Arc Pro B70 and newer Xe GPUs require the `xe` driver, while older GPUs use `i915`
+- Intel Arc GPU with `i915` or `xe` loaded on the host and `/dev/dri` present.
+- The image ships its own Vulkan driver, so the host does not need Mesa installed — but the host kernel must expose the GPU.
 
 ### Docker Run
 
@@ -60,32 +58,38 @@ docker run -d \
   --device=/dev/dri \
   -p 11434:11434 \
   -v ollama-data:/root/.ollama \
-  spaceinvaderone/ollama-intel-gpu:latest
+  -e OLLAMA_VULKAN=1 \
+  ollama-intel-gpu:latest
 ```
 
-Then pull and run a model:
+### Pull and run qwen3-vl:4b
 
 ```bash
-docker exec -it ollama-intel-gpu ollama run llama3.1:8b "Hello!"
+docker exec -it ollama-intel-gpu ollama run qwen3-vl:4b
+```
+
+`qwen3-vl` is a vision model, so you can reference an image path in the prompt:
+
+```bash
+docker exec -it ollama-intel-gpu ollama run qwen3-vl:4b "Describe this image: /root/.ollama/test.jpg"
 ```
 
 ### Verify GPU Detection
 
 ```bash
-docker logs ollama-intel-gpu
+docker exec -it ollama-intel-gpu vulkaninfo --summary   # should list the Intel Arc device
+docker logs ollama-intel-gpu                            # look for library=vulkan
 ```
-
-Look for `oneAPI device name: Intel(R) Graphics` and `library=oneapi` in the output.
 
 ## Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `OLLAMA_HOST` | `0.0.0.0:11434` | API listen address |
-| `ONEAPI_DEVICE_SELECTOR` | `level_zero:0` | Which Intel GPU to use |
-| `OLLAMA_NUM_PARALLEL` | `1` | Parallel requests (keep at 1 for 12 GB cards) |
-| `OLLAMA_NUM_CTX` | `4096` | Context window size in tokens |
-| `OLLAMA_KEEP_ALIVE` | `10m` | How long to keep model in VRAM (`-1` = forever) |
+| `OLLAMA_VULKAN` | `1` | Enable Vulkan (Intel Arc) acceleration. `0` forces CPU |
+| `GGML_VK_VISIBLE_DEVICES` | (unset) | Pin a specific Vulkan GPU by numeric id when multiple exist |
+| `OLLAMA_NUM_PARALLEL` | `1` | Parallel requests (raise only with more VRAM) |
+| `OLLAMA_KEEP_ALIVE` | `5m` | How long to keep a model in VRAM (`-1` = forever) |
 | `OLLAMA_ORIGINS` | (unset) | Set to `*` for Open WebUI / CORS access |
 
 ## Testing the API
@@ -99,14 +103,38 @@ curl http://localhost:11434/api/tags
 
 # Generate
 curl http://localhost:11434/api/generate -d '{
-  "model": "llama3.1:8b",
+  "model": "qwen3-vl:4b",
   "prompt": "Hello!",
   "stream": false
 }'
 ```
 
+## Troubleshooting
+
+### Logs show `library=cpu` only
+
+- Confirm `/dev/dri` is passed: `docker exec -it ollama-intel-gpu ls -l /dev/dri` should list `renderD128` (and `card*`).
+- Confirm Vulkan sees the GPU: `docker exec -it ollama-intel-gpu vulkaninfo --summary`. If no Intel device appears, the host kernel driver isn't exposing the GPU — check `i915`/`xe` on the host.
+- Ensure `OLLAMA_VULKAN=1` (the log's `server config` line should show `OLLAMA_VULKAN:true`).
+
+### Multiple GPUs / wrong GPU picked
+
+- Set `GGML_VK_VISIBLE_DEVICES` to the numeric id of the Arc GPU shown in the logs.
+
+### VRAM reported as `0 B`
+
+- Vulkan needs elevated capability to read available VRAM. This container runs as root, which satisfies it; if you drop privileges, Ollama falls back to approximate sizing (still functional).
+
+## Build locally
+
+```bash
+docker build -t ollama-intel-gpu:latest .
+# Pin a different Ollama version:
+docker build --build-arg OLLAMA_VERSION=0.33.2 -t ollama-intel-gpu:latest .
+```
+
 ## What's Inside
 
 - **Base:** Ubuntu 24.04
-- **IPEX-LLM:** v2.3.0 nightly (Ollama portable build optimised for Intel GPUs)
-- **Intel GPU drivers:** IGC v2.32.7, Compute Runtime 26.14.37833.4, Level-Zero Loader v1.28.2
+- **Ollama:** official `linux-amd64` release (checksum-verified at build), Vulkan backend bundled
+- **Intel GPU driver:** Mesa Vulkan driver (ANV) via `mesa-vulkan-drivers`
